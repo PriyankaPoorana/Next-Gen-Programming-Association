@@ -7,8 +7,9 @@ until this setup is complete.
 1. Create a Supabase project.
 2. In the project's SQL Editor, run `supabase-schema.sql`.
 3. In the SQL Editor, run `supabase-learning-schema.sql` to add the starter
-   lessons. Lesson rows are readable only by signed-in users through Row Level
-   Security.
+   lessons, practice tracking, and certificate tables. Each student can mark
+   their own practice attempts. A certificate is created after all practices
+   in one course are marked; this is self-reported and does not verify code.
 4. In the project dashboard, open **Connect** or **Project Settings → API
    Keys**. Copy the Project URL and the **publishable** key (or legacy `anon`
    key) into `supabase-config.js`:
@@ -38,9 +39,11 @@ The table's Row Level Security policy allows a student to read only their own
 row; the project owner can manage all rows in the Supabase dashboard.
 
 The `learning_lessons` table created by `supabase-learning-schema.sql` allows
-read access only to authenticated users. The learning page fetches lesson
-content only after sign-in. Python and SQL practice links open third-party
-websites; students should not enter personal or sensitive information there.
+read access only to authenticated users. Students can read their own practice
+attempts and certificates, and can record attempts only for their own account.
+The learning page fetches lesson content only after sign-in. Python and SQL
+practice links open third-party websites; students should not enter personal
+or sensitive information there.
 
 The under-18 checkbox records a self-declaration, not independently verified
 guardian approval. Set up an appropriate guardian-verification process and

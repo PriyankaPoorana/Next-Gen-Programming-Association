@@ -32,6 +32,9 @@ async function requestSupabase(path, options) {
     apikey: config.publishableKey,
     "Content-Type": "application/json"
   };
+  if (options && options.prefer) {
+    headers.Prefer = options.prefer;
+  }
   if (options && options.accessToken) {
     headers.Authorization = `Bearer ${options.accessToken}`;
   }
@@ -97,6 +100,13 @@ async function getValidSession() {
   );
   persistSession(refreshed);
   return JSON.parse(localStorage.getItem(sessionStorageKey));
+}
+
+async function getSessionUser(session) {
+  return session.user || await requestSupabase(
+    "/auth/v1/user",
+    { accessToken: session.access_token }
+  );
 }
 
 function setConditionalField(container, input, visible) {
@@ -313,6 +323,9 @@ if (dashboard) {
   const signOutButton = document.querySelector("#sign-out-button");
   const profileDetails = document.querySelector("#profile-details");
   const learningAccess = document.querySelector("#learning-access");
+  const certificationsSection = document.querySelector("#certifications-section");
+  const certificationsList = document.querySelector("#certifications-list");
+  const certificationsEmpty = document.querySelector("#certifications-empty");
 
   function setDashboardStatus(message, kind) {
     dashboardStatus.textContent = message;
@@ -359,10 +372,7 @@ if (dashboard) {
         return;
       }
 
-      const user = session.user || await requestSupabase(
-        "/auth/v1/user",
-        { accessToken: session.access_token }
-      );
+      const user = await getSessionUser(session);
       const search = new URLSearchParams({
         select: "full_name,country,age,gender,student_status,school_standard,college_year,occupation,programming_languages,whatsapp_number",
         user_id: `eq.${user.id}`
@@ -374,6 +384,19 @@ if (dashboard) {
       const profile = Array.isArray(profiles) ? profiles[0] : null;
       if (!profile) {
         throw new Error("No student profile was found for this account.");
+      }
+
+      const certificationQuery = new URLSearchParams({
+        select: "course,issued_at",
+        user_id: `eq.${user.id}`,
+        order: "issued_at.asc"
+      });
+      const certifications = await requestSupabase(
+        `/rest/v1/learning_certifications?${certificationQuery.toString()}`,
+        { accessToken: session.access_token }
+      );
+      if (!Array.isArray(certifications)) {
+        throw new Error("Supabase returned an invalid certifications response.");
       }
 
       document.querySelector("#profile-email").textContent = user.email || "";
@@ -408,6 +431,16 @@ if (dashboard) {
       showProfileValue("whatsapp_number", profile.whatsapp_number);
       profileDetails.hidden = false;
       learningAccess.hidden = false;
+      certificationsList.replaceChildren();
+      for (const certification of certifications) {
+        const item = document.createElement("li");
+        const course = certification.course === "python" ? "Python" : "SQL";
+        const issuedDate = new Date(certification.issued_at).toLocaleDateString();
+        item.textContent = `${course} practice certificate — earned ${issuedDate}`;
+        certificationsList.append(item);
+      }
+      certificationsEmpty.hidden = certifications.length > 0;
+      certificationsSection.hidden = false;
       setDashboardStatus("", "success");
     } catch (error) {
       setDashboardStatus(
@@ -467,11 +500,14 @@ if (learningPlatform) {
         const heading = document.createElement("h2");
         heading.textContent = lesson.course === "python" ? "Python" : "SQL";
         section.append(heading);
+        const progress = document.createElement("p");
+        progress.className = "lesson-progress";
+        section.append(progress);
         const grid = document.createElement("div");
         grid.className = "lesson-grid";
         section.append(grid);
         learningLessons.append(section);
-        groups.set(lesson.course, grid);
+        groups.set(lesson.course, { grid, progress, lessons: [] });
       }
 
       const card = document.createElement("article");
@@ -497,9 +533,17 @@ if (learningPlatform) {
       exerciseLabel.textContent = "Try it";
       const exercise = document.createElement("p");
       exercise.textContent = lesson.practice_prompt;
-      card.append(module, title, summary, explanation, codeLabel, code, exerciseLabel, exercise);
-      groups.get(lesson.course).append(card);
+      const attemptButton = document.createElement("button");
+      attemptButton.className = "lesson-attempt-button";
+      attemptButton.type = "button";
+      attemptButton.dataset.lessonSlug = lesson.slug;
+      card.append(module, title, summary, explanation, codeLabel, code, exerciseLabel, exercise, attemptButton);
+      const group = groups.get(lesson.course);
+      group.grid.append(card);
+      group.lessons.push({ slug: lesson.slug, button: attemptButton });
     }
+
+    return groups;
   }
 
   async function loadLearningPlatform() {
@@ -523,16 +567,30 @@ if (learningPlatform) {
         return;
       }
 
+      const user = await getSessionUser(session);
+      const attemptQuery = new URLSearchParams({
+        select: "lesson_slug",
+        user_id: `eq.${user.id}`
+      });
       const query = new URLSearchParams({
         select: "slug,course,module_number,title,summary,lesson_notes,example_code,practice_prompt",
         order: "course.asc,module_number.asc"
       });
-      const lessons = await requestSupabase(
-        `/rest/v1/learning_lessons?${query.toString()}`,
-        { accessToken: session.access_token }
-      );
+      const [lessons, attempts] = await Promise.all([
+        requestSupabase(
+          `/rest/v1/learning_lessons?${query.toString()}`,
+          { accessToken: session.access_token }
+        ),
+        requestSupabase(
+          `/rest/v1/learning_lesson_attempts?${attemptQuery.toString()}`,
+          { accessToken: session.access_token }
+        )
+      ]);
       if (!Array.isArray(lessons)) {
         throw new Error("Supabase returned an invalid lessons response.");
+      }
+      if (!Array.isArray(attempts)) {
+        throw new Error("Supabase returned an invalid practice progress response.");
       }
       if (lessons.length === 0) {
         setLearningStatus(
@@ -542,7 +600,57 @@ if (learningPlatform) {
         return;
       }
 
-      renderLearningLessons(lessons);
+      const attemptedSlugs = new Set(attempts.map((attempt) => attempt.lesson_slug));
+      const groups = renderLearningLessons(lessons);
+      for (const group of groups.values()) {
+        for (const lesson of group.lessons) {
+          const attempted = attemptedSlugs.has(lesson.slug);
+          lesson.button.textContent = attempted
+            ? "Practice marked tried"
+            : "I tried this practice";
+          lesson.button.disabled = attempted;
+          lesson.button.addEventListener("click", async () => {
+            lesson.button.disabled = true;
+            lesson.button.textContent = "Saving…";
+            try {
+              await requestSupabase(
+                "/rest/v1/learning_lesson_attempts?on_conflict=user_id,lesson_slug",
+                {
+                  method: "POST",
+                  accessToken: session.access_token,
+                  prefer: "resolution=merge-duplicates,return=minimal",
+                  body: { user_id: user.id, lesson_slug: lesson.slug }
+                }
+              );
+              attemptedSlugs.add(lesson.slug);
+              lesson.button.textContent = "Practice marked tried";
+              updateProgress();
+            } catch (error) {
+              lesson.button.disabled = false;
+              lesson.button.textContent = "I tried this practice";
+              setLearningStatus(
+                `Could not save practice progress: ${error.message || "Try again."}`,
+                "error"
+              );
+            }
+          });
+        }
+      }
+
+      function updateProgress() {
+        for (const [course, group] of groups) {
+          const attemptedCount = group.lessons.filter((lesson) =>
+            attemptedSlugs.has(lesson.slug)
+          ).length;
+          group.progress.textContent = `${attemptedCount} of ${group.lessons.length} practices tried. ${
+            attemptedCount === group.lessons.length
+              ? "Your course certificate is available in your profile."
+              : "Try every practice to earn a course certificate."
+          }`;
+        }
+      }
+
+      updateProgress();
       learningLessons.hidden = false;
       practiceTools.hidden = false;
       setLearningStatus("", "success");

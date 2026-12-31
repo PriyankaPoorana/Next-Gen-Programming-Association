@@ -15,3 +15,7 @@ Signup and login require a Supabase project. See
 setup, including the additional SQL migration for member lessons. Until the
 project URL and publishable key are configured, account forms and lesson
 requests do not send or store information.
+
+The learning platform records students' self-reported practice attempts and
+awards a Python or SQL certificate after all practices in that course are
+marked. Certificates appear in the signed-in student profile.

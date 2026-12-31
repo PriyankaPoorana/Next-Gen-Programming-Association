@@ -23,6 +23,100 @@ create policy "Signed-in students can read lessons"
   to authenticated
   using ((select auth.uid()) is not null);
 
+create table if not exists public.learning_lesson_attempts (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  lesson_slug text not null references public.learning_lessons(slug) on delete cascade,
+  attempted_at timestamptz not null default now(),
+  primary key (user_id, lesson_slug)
+);
+
+alter table public.learning_lesson_attempts enable row level security;
+revoke all on table public.learning_lesson_attempts from anon, authenticated;
+grant select, insert on table public.learning_lesson_attempts to authenticated;
+
+drop policy if exists "Students can read their own lesson attempts"
+  on public.learning_lesson_attempts;
+create policy "Students can read their own lesson attempts"
+  on public.learning_lesson_attempts
+  for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "Students can record their own lesson attempts"
+  on public.learning_lesson_attempts;
+create policy "Students can record their own lesson attempts"
+  on public.learning_lesson_attempts
+  for insert
+  to authenticated
+  with check ((select auth.uid()) = user_id);
+
+create table if not exists public.learning_certifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  course text not null check (course in ('python', 'sql')),
+  issued_at timestamptz not null default now(),
+  constraint learning_certifications_user_course_unique unique (user_id, course)
+);
+
+alter table public.learning_certifications enable row level security;
+revoke all on table public.learning_certifications from anon, authenticated;
+grant select on table public.learning_certifications to authenticated;
+
+drop policy if exists "Students can read their own certifications"
+  on public.learning_certifications;
+create policy "Students can read their own certifications"
+  on public.learning_certifications
+  for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+create or replace function public.issue_learning_certification_for_attempt()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  lesson_course text;
+  course_lesson_count bigint;
+  student_attempt_count bigint;
+begin
+  select course
+  into lesson_course
+  from public.learning_lessons
+  where slug = new.lesson_slug;
+
+  select count(*)
+  into course_lesson_count
+  from public.learning_lessons
+  where course = lesson_course;
+
+  select count(*)
+  into student_attempt_count
+  from public.learning_lesson_attempts attempts
+  join public.learning_lessons lessons on lessons.slug = attempts.lesson_slug
+  where attempts.user_id = new.user_id
+    and lessons.course = lesson_course;
+
+  if course_lesson_count > 0 and student_attempt_count >= course_lesson_count then
+    insert into public.learning_certifications (user_id, course)
+    values (new.user_id, lesson_course)
+    on conflict (user_id, course) do nothing;
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.issue_learning_certification_for_attempt()
+  from public, anon, authenticated;
+
+drop trigger if exists issue_learning_certification_after_attempt
+  on public.learning_lesson_attempts;
+create trigger issue_learning_certification_after_attempt
+  after insert on public.learning_lesson_attempts
+  for each row execute procedure public.issue_learning_certification_for_attempt();
+
 insert into public.learning_lessons (
   slug, course, module_number, title, summary, lesson_notes, example_code, practice_prompt
 )
