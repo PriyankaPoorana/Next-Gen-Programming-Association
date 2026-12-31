@@ -1,4 +1,0 @@
-https://github.com/PriyankaPoorana/next_gen_programming_association.git
-
-database password:
-Next2027GenNila
